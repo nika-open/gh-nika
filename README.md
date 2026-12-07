@@ -89,8 +89,8 @@ gh nika compile hello hello.nika
 ```
 
 On a machine without `nika`, this first call also downloads the engine once
-and checks it against the release checksums and its build provenance, for
-example on Linux x64:
+and checks it against the release checksums and its build provenance, which
+needs gh 2.68.0 or later. For example on Linux x64:
 
 ```text
 gh-nika: fetching nika v0.126.1 (linux-x64, checksum- and provenance-verified)…
@@ -202,12 +202,14 @@ flowchart LR
     onpath -- "yes" --> yours["runs your nika<br/>arguments untouched"]
     onpath -- "no" --> cached{"engine in<br/>the cache?"}
     cached -- "yes" --> engine["runs the cached engine"]
-    cached -- "no" --> fetch["gh release download<br/>latest archive + SHA256SUMS"]
+    cached -- "no" --> ghok{"gh 2.68.0<br/>or later?"}
+    ghok -- "no" --> refuse
+    ghok -- "yes" --> fetch["gh release download<br/>latest archive + SHA256SUMS"]
     fetch --> sums{"listed, and<br/>checksum OK?"}
     sums -- "no" --> refuse["refuses · exit 1<br/>nothing installed"]
     sums -- "yes" --> built{"built by the release<br/>workflow at this tag?"}
     built -- "no" --> refuse
-    built -- "yes" --> unpack["unpacks into the cache"]
+    built -- "yes" --> unpack["unpacks beside the cache,<br/>then moves the binary in"]
     unpack --> engine
 ```
 
@@ -219,15 +221,18 @@ flowchart LR
 2. **Otherwise, the cached engine** in
    `${XDG_DATA_HOME:-~/.local/share}/gh-nika/nika`, or `$GH_NIKA_DIR/nika`
    when that variable is set. It never updates itself.
-3. **Otherwise, the latest release, once.** `gh release view` names the
-   engine's latest tag, and `gh release download` fetches
+3. **Otherwise, the latest release, once.** gh 2.68.0 or later is required
+   first: older releases of gh cannot verify the build provenance, so the
+   script stops with a message naming the gh it found. `gh release view`
+   names the engine's latest tag, and `gh release download` fetches
    `nika-<macos|linux>-<x64|arm64>-<version>.tar.gz` with the release's
    `SHA256SUMS`. The archive must be listed in that file and match its
    checksum (`sha256sum -c`, or `shasum -a 256 -c` where only that exists).
    Then `gh attestation verify` must find its GitHub build attestation:
    made by the engine's `release.yml` at that tag, on a GitHub-hosted
-   runner. Only then is it unpacked into the cache, with its shell
-   completions (`completions/nika.bash`, `_nika`, `nika.fish`).
+   runner. Only then is it unpacked beside the cache, and the binary is moved
+   into place with its shell completions (`completions/nika.bash`, `_nika`,
+   `nika.fish`).
 
 The cache and these variables only come into play when no `nika` is on your
 PATH:
@@ -235,7 +240,7 @@ PATH:
 | Variable | What it does |
 |---|---|
 | `GH_NIKA_DIR` | moves the cache (default `${XDG_DATA_HOME:-~/.local/share}/gh-nika`) |
-| `GH_NIKA_REFRESH=1` | deletes the cached engine and fetches the latest release again, verified the same way |
+| `GH_NIKA_REFRESH=1` | fetches the latest release again, verified the same way; the cached engine is replaced only once the new one has passed both checks |
 | `GH_TOKEN` | what `gh` itself needs to download on a runner |
 
 ```sh
@@ -274,6 +279,10 @@ every push and pull request ([how it is tested](#how-this-repository-is-tested))
 What the script does and does not do, read from its source: [`gh-nika`](gh-nika),
 one bash file under `set -euo pipefail`.
 
+- **It needs gh 2.68.0 or later to install the engine.** Older releases of
+  gh cannot check the tag a build came from, so the script refuses before
+  any download and names the gh it found. A newer gh is recommended. A
+  `nika` on your PATH or an engine already cached runs without that check.
 - **It talks to GitHub through your `gh`.** Its network calls are
   `gh release view`, `gh release download` and `gh attestation verify`
   against `nika-open/nika`: one lookup of the latest tag, one download of
@@ -291,10 +300,10 @@ one bash file under `set -euo pipefail`.
   The engine's releases also publish SLSA provenance
   (`multiple.intoto.jsonl`); this script does not verify it.
 - **It writes in two places only**: the cache directory, and a temporary
-  download directory from `mktemp -d`. That temporary directory is removed
-  when the install stops on an error; after a successful install the script
-  hands over to the engine with `exec`, so the downloaded archive stays there
-  until your system clears its temp folder.
+  download directory from `mktemp -d`, removed whether the install succeeds
+  or stops. The verified archive is unpacked into a staging folder inside
+  the cache, then the binary is renamed into place: an install or a refresh
+  that stops leaves the engine already cached as it was.
 - **The cache is yours to protect.** Anyone who can write to it can replace
   the binary. `GH_NIKA_REFRESH=1` fetches and verifies again at any time, and
   a `nika` on your PATH bypasses the cache entirely.
@@ -318,8 +327,8 @@ GH_NIKA_REFRESH=1 gh nika --version        # re-fetches the latest engine, verif
 ```
 
 Upgrading the extension leaves the cached engine where it is; the refresh
-above replaces it. `gh nika doctor` then reports what the engine finds on
-this machine.
+above replaces it once the new engine has verified, and keeps it otherwise.
+`gh nika doctor` then reports what the engine finds on this machine.
 
 ```sh
 gh extension remove nika
@@ -337,8 +346,12 @@ Every push to `main` and every pull request runs
 | Retired-suffix ratchet | `scripts/suffix_ratchet.py`, its self-test and unit tests: no retired workflow-file suffix outside the pinned exceptions |
 | `shfmt -d -i 2 -ci -bn gh-nika` | the formatting is canonical; any diff fails the job |
 | Smoke · pass-through | a fake `nika` first on the PATH receives `check flow.nika --json`, arguments intact |
+| Download lane, hermetic | `scripts/test_gh_nika.py`: a fake `gh` and real archives, offline. The exact `gh attestation verify` policy, refusals before any download (gh older than 2.68.0, an unexpected tag), a refused or broken refresh that keeps the cached engine, and no temporary file left behind |
 | Smoke · download | with no `nika` on the PATH and a scratch `GH_NIKA_DIR`, `./gh-nika --version` fetches the real latest release, verifies it and leaves an executable in the cache |
+| Smoke · refused attestation | the real release, with `gh attestation verify` made to refuse: exit 1 and nothing installed |
+| Smoke · old gh | the real gh made to report 2.45.0: refused with the upgrade message, and `gh --version` is its only call |
 | Smoke · refresh | `GH_NIKA_REFRESH=1 ./gh-nika --version` fetches and verifies it again |
+| Smoke · refused refresh | the same refresh with the attestation refused: exit 1, and the cached engine is byte for byte the one before |
 
 Every action is pinned to a commit SHA, and Dependabot moves the pins in one
 grouped weekly pull request. [`scorecard.yml`](.github/workflows/scorecard.yml)
