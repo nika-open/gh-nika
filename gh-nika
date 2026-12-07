@@ -5,8 +5,9 @@
 #   gh nika run   flow.nika     # execute with a hash-chained trace
 #
 # Uses the `nika` already on PATH when present; otherwise fetches the
-# latest verified release binary once (SHA256SUMS-checked) into
-# ${XDG_DATA_HOME:-~/.local/share}/gh-nika and runs it from there.
+# latest release binary once, checked against SHA256SUMS and its GitHub
+# build provenance, into ${XDG_DATA_HOME:-~/.local/share}/gh-nika and runs
+# it from there.
 set -euo pipefail
 
 if command -v nika >/dev/null 2>&1; then
@@ -46,7 +47,7 @@ if [ ! -x "$BIN" ]; then
 
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
-  echo "gh-nika: fetching nika ${tag} (${plat}-${arch}, checksum-verified)…" >&2
+  echo "gh-nika: fetching nika ${tag} (${plat}-${arch}, checksum- and provenance-verified)…" >&2
   gh release download "$tag" --repo "$REPO" --pattern "$asset" --dir "$tmp"
   gh release download "$tag" --repo "$REPO" --pattern "SHA256SUMS" --dir "$tmp"
 
@@ -62,6 +63,17 @@ if [ ! -x "$BIN" ]; then
       grep "  ${asset}\$" SHA256SUMS | shasum -a 256 -c - >&2
     fi
   )
+
+  # The engine's release workflow must have built this archive at this tag,
+  # on a GitHub-hosted runner. gh's report is shown only when it refuses.
+  if ! report="$(gh attestation verify "$tmp/$asset" --repo "$REPO" \
+    --signer-workflow "$REPO/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag" --deny-self-hosted-runners 2>&1)"; then
+    printf '%s\n' "$report" >&2
+    echo "gh-nika: the build provenance of ${asset} did not verify for ${tag} — refusing to install" >&2
+    exit 1
+  fi
+  echo "gh-nika: ${asset}: build provenance verified" >&2
 
   mkdir -p "$DIR"
   tar -xzf "$tmp/$asset" -C "$DIR"
