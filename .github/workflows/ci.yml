@@ -19,6 +19,9 @@ jobs:
       - name: shellcheck
         run: shellcheck gh-nika
 
+      - name: download lane, hermetic (fake gh, real archives)
+        run: python3 -m unittest scripts/test_gh_nika.py -v
+
       - name: Retired program-suffix ratchet
         run: |
           python3 scripts/suffix_ratchet.py
@@ -41,13 +44,29 @@ jobs:
           echo "$out"
           test "$out" = "FAKE argv: check flow.nika --json"
 
-      - name: smoke · download lane (checksum-verified fetch, real release)
+      - name: smoke · download lane (checksum- and provenance-verified fetch, real release)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_NIKA_DIR: /tmp/gh-nika-cache
         run: |
           ./gh-nika --version
           test -x /tmp/gh-nika-cache/nika
+
+      - name: smoke · a refused attestation installs nothing (real release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_NIKA_DIR: /tmp/gh-nika-refused
+        run: |
+          mkdir -p /tmp/refusebin
+          real_gh="$(command -v gh)"
+          # shellcheck disable=SC2016 # the wrapper's own "$1" and "$@" stay literal
+          printf '#!/usr/bin/env bash\nif [ "$1" = attestation ]; then echo "attestation refused (test)" >&2; exit 1; fi\nexec %q "$@"\n' "$real_gh" > /tmp/refusebin/gh
+          chmod +x /tmp/refusebin/gh
+          if PATH="/tmp/refusebin:$PATH" ./gh-nika --version; then
+            echo "::error::an archive whose attestation was refused was installed"
+            exit 1
+          fi
+          test ! -e /tmp/gh-nika-refused/nika
 
       - name: smoke · refresh flag re-fetches
         env:

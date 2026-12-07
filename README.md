@@ -15,7 +15,7 @@
 
 <p align="center">
   <strong>Use Nika from the GitHub CLI you already have: one install, then check, run and verify AI workflows.</strong><br>
-  Every <code>nika</code> command works behind <code>gh nika</code>. The engine arrives on first use, checksum-verified, and a <code>nika</code> already on your PATH always wins.
+  Every <code>nika</code> command works behind <code>gh nika</code>. The engine arrives on first use, checked against its checksums and its build provenance, and a <code>nika</code> already on your PATH always wins.
 </p>
 
 <p align="center">
@@ -89,11 +89,13 @@ gh nika compile hello hello.nika
 ```
 
 On a machine without `nika`, this first call also downloads the engine once
-and checks it against the release checksums, for example on Linux x64:
+and checks it against the release checksums and its build provenance, for
+example on Linux x64:
 
 ```text
-gh-nika: fetching nika v0.123.0 (linux-x64, checksum-verified)…
-nika-linux-x64-0.123.0.tar.gz: OK
+gh-nika: fetching nika v0.126.1 (linux-x64, checksum- and provenance-verified)…
+nika-linux-x64-0.126.1.tar.gz: OK
+gh-nika: nika-linux-x64-0.126.1.tar.gz: build provenance verified
 ```
 
 **3 · Check it, run it, verify the run.**
@@ -123,7 +125,7 @@ the engine, then a first workflow written and audited through gh.**
          alt="gh extension install supernovae-st/gh-nika clones the extension; gh nika --version fetches nika v0.123.0, checks the archive against SHA256SUMS and prints the version; gh nika compile hello hello.nika writes the file and gh nika check audits it to run ready" width="860">
   </a>
 </p>
-<p align="center"><sub>Notice the archive line ending in <code>OK</code> before the engine answers: that is the checksum check. Recorded with the real GitHub CLI against the live 0.123.0 release, with no <code>nika</code> on the PATH; gh's data directory and the project folder are a scratch sandbox, and HOME is the recorder's (<a href="scripts/media/first-call.tape">first-call.tape</a>).</sub></p>
+<p align="center"><sub>Notice the archive line ending in <code>OK</code> before the engine answers: that is the checksum check. The clip predates the build provenance check, which now follows it. Recorded with the real GitHub CLI against the live 0.123.0 release, with no <code>nika</code> on the PATH; gh's data directory and the project folder are a scratch sandbox, and HOME is the recorder's (<a href="scripts/media/first-call.tape">first-call.tape</a>).</sub></p>
 
 ## What you get
 
@@ -136,7 +138,7 @@ the engine, then a first workflow written and audited through gh.**
   <tr>
     <td valign="top"><b>A run you can verify</b><br>Every run leaves a hash-chained trace in <code>.nika/traces/</code>, and <code>gh nika trace verify</code> checks it.</td>
     <td valign="top"><b>Your model, your call</b><br>Local models (Ollama, llama.cpp, vLLM) or cloud providers (OpenAI, Anthropic, Mistral, xAI, Hugging Face and more). <code>mock/echo</code> rehearses with no key.</td>
-    <td valign="top"><b>A verified download</b><br>The engine must match its release's <code>SHA256SUMS</code> before it is unpacked, and your own <code>nika</code> always takes precedence.</td>
+    <td valign="top"><b>A verified download</b><br>The engine must match its release's <code>SHA256SUMS</code> and carry the build provenance of its release workflow before it is unpacked, and your own <code>nika</code> always takes precedence.</td>
   </tr>
 </table>
 
@@ -203,7 +205,9 @@ flowchart LR
     cached -- "no" --> fetch["gh release download<br/>latest archive + SHA256SUMS"]
     fetch --> sums{"listed, and<br/>checksum OK?"}
     sums -- "no" --> refuse["refuses · exit 1<br/>nothing installed"]
-    sums -- "yes" --> unpack["unpacks into the cache"]
+    sums -- "yes" --> built{"built by the release<br/>workflow at this tag?"}
+    built -- "no" --> refuse
+    built -- "yes" --> unpack["unpacks into the cache"]
     unpack --> engine
 ```
 
@@ -219,9 +223,11 @@ flowchart LR
    engine's latest tag, and `gh release download` fetches
    `nika-<macos|linux>-<x64|arm64>-<version>.tar.gz` with the release's
    `SHA256SUMS`. The archive must be listed in that file and match its
-   checksum (`sha256sum -c`, or `shasum -a 256 -c` where only that exists)
-   before it is unpacked into the cache, with its shell completions
-   (`completions/nika.bash`, `_nika`, `nika.fish`).
+   checksum (`sha256sum -c`, or `shasum -a 256 -c` where only that exists).
+   Then `gh attestation verify` must find its GitHub build attestation:
+   made by the engine's `release.yml` at that tag, on a GitHub-hosted
+   runner. Only then is it unpacked into the cache, with its shell
+   completions (`completions/nika.bash`, `_nika`, `nika.fish`).
 
 The cache and these variables only come into play when no `nika` is on your
 PATH:
@@ -268,17 +274,22 @@ every push and pull request ([how it is tested](#how-this-repository-is-tested))
 What the script does and does not do, read from its source: [`gh-nika`](gh-nika),
 one bash file under `set -euo pipefail`.
 
-- **It talks only to GitHub, through your `gh`.** Its only network calls are
-  `gh release view` and `gh release download` against `nika-open/nika`:
-  one lookup of the latest tag, one download of the archive, one of
-  `SHA256SUMS`. No telemetry, no other host, no elevated privileges.
-- **Nothing runs before its checksum passes.** The archive must be listed in
-  the release's `SHA256SUMS` and match it, or the script stops with exit 1
-  and installs nothing.
-- **A checksum is not a signature.** `SHA256SUMS` comes from the same release
-  as the archive: it proves the download is intact, not who built it. The
-  engine's releases also publish a provenance attestation
-  (`multiple.intoto.jsonl`) for readers who verify the build themselves.
+- **It talks to GitHub through your `gh`.** Its network calls are
+  `gh release view`, `gh release download` and `gh attestation verify`
+  against `nika-open/nika`: one lookup of the latest tag, one download of
+  the archive, one of `SHA256SUMS`, one read of the archive's attestation.
+  To check that attestation's signature, `gh` also refreshes the Sigstore
+  trust root it ships with. No telemetry, no elevated privileges.
+- **Nothing runs before both checks pass.** The archive must be listed in
+  the release's `SHA256SUMS` and match it, then carry the GitHub build
+  attestation of the engine's release workflow at that tag, made on a
+  GitHub-hosted runner. Otherwise the script stops with exit 1 and installs
+  nothing.
+- **A checksum is not a signature; the attestation is.** `SHA256SUMS` comes
+  from the same release as the archive: it proves the download is intact.
+  The build attestation names who built it, from which workflow and tag.
+  The engine's releases also publish SLSA provenance
+  (`multiple.intoto.jsonl`); this script does not verify it.
 - **It writes in two places only**: the cache directory, and a temporary
   download directory from `mktemp -d`. That temporary directory is removed
   when the install stops on an error; after a successful install the script
@@ -303,7 +314,7 @@ one bash file under `set -euo pipefail`.
 
 ```sh
 gh extension upgrade nika                  # upgrades the extension script
-GH_NIKA_REFRESH=1 gh nika --version        # re-fetches the latest engine, checksum-verified
+GH_NIKA_REFRESH=1 gh nika --version        # re-fetches the latest engine, verified again
 ```
 
 Upgrading the extension leaves the cached engine where it is; the refresh
