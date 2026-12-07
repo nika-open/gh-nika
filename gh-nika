@@ -6,8 +6,8 @@
 #
 # Uses the `nika` already on PATH when present; otherwise fetches the
 # latest release binary once, checked against SHA256SUMS and its GitHub
-# build provenance, into ${XDG_DATA_HOME:-~/.local/share}/gh-nika and runs
-# it from there.
+# build provenance (gh 2.68.0 or later), into
+# ${XDG_DATA_HOME:-~/.local/share}/gh-nika and runs it from there.
 set -euo pipefail
 
 if command -v nika >/dev/null 2>&1; then
@@ -18,12 +18,18 @@ REPO="nika-open/nika"
 DIR="${GH_NIKA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gh-nika}"
 BIN="$DIR/nika"
 
-# GH_NIKA_REFRESH=1 discards the cached binary and re-fetches the latest release.
-if [ "${GH_NIKA_REFRESH:-0}" = "1" ]; then
-  rm -f "$BIN"
-fi
+# GH_NIKA_REFRESH=1 fetches the latest release again. The cached binary is
+# replaced only once the new one has verified; a refused fetch keeps it.
+if [ "${GH_NIKA_REFRESH:-0}" = "1" ] || [ ! -x "$BIN" ]; then
+  # `gh attestation verify --source-ref` first ships in gh 2.68.0. Checked
+  # before any download, so an older gh is named as the cause.
+  gh_version="$({ gh --version 2>/dev/null || true; } | sed -n '1s/^gh version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')"
+  IFS=. read -r gh_major gh_minor _ <<<"${gh_version:-0.0.0}"
+  if [ "$gh_major" -lt 2 ] || { [ "$gh_major" -eq 2 ] && [ "$gh_minor" -lt 68 ]; }; then
+    echo "gh-nika needs gh 2.68.0 or later to verify the engine (found ${gh_version:-an unreadable version}); upgrade gh" >&2
+    exit 1
+  fi
 
-if [ ! -x "$BIN" ]; then
   case "$(uname -s)" in
     Darwin) plat=macos ;;
     Linux) plat=linux ;;
@@ -42,11 +48,16 @@ if [ ! -x "$BIN" ]; then
   esac
 
   tag="$(gh release view --repo "$REPO" --json tagName --jq .tagName)"
+  if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "gh-nika: unexpected release tag '${tag}' — refusing to install" >&2
+    exit 1
+  fi
   ver="${tag#v}"
   asset="nika-${plat}-${arch}-${ver}.tar.gz"
 
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  staged=""
+  trap 'rm -rf "$tmp"; if [ -n "$staged" ]; then rm -rf "$staged"; fi' EXIT
   echo "gh-nika: fetching nika ${tag} (${plat}-${arch}, checksum- and provenance-verified)…" >&2
   gh release download "$tag" --repo "$REPO" --pattern "$asset" --dir "$tmp"
   gh release download "$tag" --repo "$REPO" --pattern "SHA256SUMS" --dir "$tmp"
@@ -75,9 +86,21 @@ if [ ! -x "$BIN" ]; then
   fi
   echo "gh-nika: ${asset}: build provenance verified" >&2
 
+  # Unpack the verified archive beside the cache, then rename the binary into
+  # place: the cached engine is never missing or half-written.
   mkdir -p "$DIR"
-  tar -xzf "$tmp/$asset" -C "$DIR"
-  chmod +x "$BIN"
+  staged="$(mktemp -d "$DIR/.unpack.XXXXXX")"
+  tar -xzf "$tmp/$asset" -C "$staged"
+  chmod 755 "$staged/nika"
+  mv -f "$staged/nika" "$BIN"
+  if [ -d "$staged/completions" ]; then
+    rm -rf "$DIR/completions"
+    mv "$staged/completions" "$DIR/completions"
+  fi
+  # `exec` skips the EXIT trap: clean up before handing over.
+  rm -rf "$staged" "$tmp"
+  staged=""
+  trap - EXIT
 fi
 
 exec "$BIN" "$@"

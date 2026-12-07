@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: shellcheck
         run: shellcheck gh-nika
@@ -74,3 +76,36 @@ jobs:
           GH_NIKA_DIR: /tmp/gh-nika-cache
           GH_NIKA_REFRESH: "1"
         run: ./gh-nika --version
+
+      - name: smoke · a gh older than 2.68.0 is refused before any download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_NIKA_DIR: /tmp/gh-nika-old-gh
+        run: |
+          mkdir -p /tmp/oldghbin
+          real_gh="$(command -v gh)"
+          # shellcheck disable=SC2016 # the wrapper's own "$1" and "$*" stay literal
+          printf '#!/usr/bin/env bash\necho "$*" >> /tmp/oldgh.calls\nif [ "$1" = --version ]; then echo "gh version 2.45.0 (2024-03-01)"; exit 0; fi\nexec %q "$@"\n' "$real_gh" > /tmp/oldghbin/gh
+          chmod +x /tmp/oldghbin/gh
+          if out="$(PATH="/tmp/oldghbin:$PATH" ./gh-nika --version 2>&1)"; then
+            echo "::error::an install went ahead with gh 2.45.0"
+            exit 1
+          fi
+          echo "$out"
+          grep -qx 'gh-nika needs gh 2.68.0 or later to verify the engine (found 2.45.0); upgrade gh' <<<"$out"
+          test "$(cat /tmp/oldgh.calls)" = "--version"
+          test ! -e /tmp/gh-nika-old-gh
+
+      - name: smoke · a refused refresh keeps the cached engine (real release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_NIKA_DIR: /tmp/gh-nika-cache
+          GH_NIKA_REFRESH: "1"
+        run: |
+          before="$(sha256sum /tmp/gh-nika-cache/nika)"
+          if PATH="/tmp/refusebin:$PATH" ./gh-nika --version; then
+            echo "::error::a refresh whose attestation was refused succeeded"
+            exit 1
+          fi
+          test "$(sha256sum /tmp/gh-nika-cache/nika)" = "$before"
+          /tmp/gh-nika-cache/nika --version
