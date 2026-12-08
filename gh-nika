@@ -87,14 +87,35 @@ if [ "${GH_NIKA_REFRESH:-0}" = "1" ] || [ ! -x "$BIN" ]; then
   echo "gh-nika: ${asset}: build provenance verified" >&2
 
   # Unpack the verified archive beside the cache, then rename the binary into
-  # place: the cached engine is never missing or half-written.
+  # place: the cached engine is never missing or half-written. A staging
+  # folder left by an install that was killed is removed after an hour; that
+  # sweep is best effort and never stops an install.
   mkdir -p "$DIR"
+  find "$DIR" -mindepth 1 -maxdepth 1 -type d -name '.unpack.*' -mmin +60 \
+    -exec rm -rf {} + 2>/dev/null || true
   staged="$(mktemp -d "$DIR/.unpack.XXXXXX")"
-  tar -xzf "$tmp/$asset" -C "$staged"
+  tar --no-same-owner -xzf "$tmp/$asset" -C "$staged"
+  # tar may restore an old date on the folder; it is in use, so it is fresh.
+  touch "$staged"
+  if [ -L "$staged/nika" ] || [ ! -f "$staged/nika" ]; then
+    echo "gh-nika: ${asset} holds no regular file named nika — refusing to install" >&2
+    exit 1
+  fi
+  # `find` reports anything other than a plain file or a folder, at any
+  # depth, the completions entry itself included.
+  if { [ -e "$staged/completions" ] && [ ! -d "$staged/completions" ]; } \
+    || [ -n "$(find "$staged/completions" ! -type f ! -type d -print -quit 2>/dev/null)" ]; then
+    echo "gh-nika: ${asset} holds completions that are not plain files — refusing to install" >&2
+    exit 1
+  fi
   chmod 755 "$staged/nika"
   mv -f "$staged/nika" "$BIN"
+  # The previous completions move aside first, so the new release's set (or
+  # none) replaces them whole.
+  if [ -e "$DIR/completions" ]; then
+    mv "$DIR/completions" "$staged/completions.previous"
+  fi
   if [ -d "$staged/completions" ]; then
-    rm -rf "$DIR/completions"
     mv "$staged/completions" "$DIR/completions"
   fi
   # `exec` skips the EXIT trap: clean up before handing over.

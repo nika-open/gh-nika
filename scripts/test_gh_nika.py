@@ -6,12 +6,14 @@ network."""
 
 import hashlib
 import io
+import os
 import pathlib
 import random
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -19,8 +21,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "gh-nika"
 BASH = shutil.which("bash")
 REAL_TOOLS = (
-    "cat", "chmod", "cp", "grep", "gzip", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum",
-    "shasum", "tar",
+    "cat", "chmod", "cp", "find", "grep", "gzip", "mkdir", "mktemp", "mv", "rm", "sed",
+    "sha256sum", "shasum", "tar", "touch",
 )
 TAG = "v0.126.1"
 ASSET = "nika-linux-x64-0.126.1.tar.gz"
@@ -62,18 +64,31 @@ esac
 
 
 OLD_ENGINE = b"#!/bin/sh\necho \"old cached nika\"\n"
+ENGINE = b"#!/bin/sh\necho \"nika 0.126.1 argv: $*\"\nexit 0\n"
+COMPLETIONS = ("completions/nika.bash", b"# completions of 0.126.1\n", 0o644)
+FIFO = "fifo"
 
 
-def archive_bytes(padding=b""):
-    members = (
-        ("nika", b"#!/bin/sh\necho \"nika 0.126.1 argv: $*\"\nexit 0\n" + padding, 0o755),
-        ("completions/nika.bash", b"# completions of 0.126.1\n", 0o644),
-    )
+def archive_bytes(padding=b"", members=None):
+    """A release archive. A member is (name, body, mode), (name, None, target)
+    for a symbolic link, or (name, FIFO, mode) for a named pipe."""
+    if members is None:
+        members = (("nika", ENGINE + padding, 0o755), COMPLETIONS)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for name, body, mode in members:
+        for name, body, mode_or_target in members:
             info = tarfile.TarInfo(name)
-            info.mode = mode
+            if body is None:
+                info.type = tarfile.SYMTYPE
+                info.linkname = mode_or_target
+                tar.addfile(info)
+                continue
+            if body == FIFO:
+                info.type = tarfile.FIFOTYPE
+                info.mode = mode_or_target
+                tar.addfile(info)
+                continue
+            info.mode = mode_or_target
             info.size = len(body)
             tar.addfile(info, io.BytesIO(body))
     return buffer.getvalue()
@@ -130,10 +145,18 @@ class DownloadLane(unittest.TestCase):
     def downloads(self):
         return [call for call in self.gh_calls() if call.startswith("release ")]
 
-    def cache_old_engine(self):
+    def cache_old_engine(self, completions=()):
         self.cache.mkdir()
         (self.cache / "nika").write_bytes(OLD_ENGINE)
         (self.cache / "nika").chmod(0o755)
+        for name in completions:
+            path = self.cache / "completions" / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("# completions of an older release\n")
+
+    def publish(self, data):
+        (self.release / ASSET).write_bytes(data)
+        self.sums.write_text(f"{hashlib.sha256(data).hexdigest()}  {ASSET}\n")
 
     def leftovers(self):
         known = {"bin", "release", "cache", "gh.log"}
@@ -232,6 +255,95 @@ class DownloadLane(unittest.TestCase):
         self.assertIn(f"gh-nika: {ASSET}: build provenance verified", result.stderr)
         self.assertEqual((self.cache / "nika").read_bytes(), OLD_ENGINE)
         self.assertEqual(self.leftovers(), [])
+
+    def test_a_refresh_replaces_the_completions_whole(self):
+        self.cache_old_engine(completions=("nika.bash", "nika.zsh"))
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        completions = self.cache / "completions"
+        self.assertEqual(sorted(p.name for p in completions.iterdir()), ["nika.bash"])
+        self.assertEqual((completions / "nika.bash").read_text(), "# completions of 0.126.1\n")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_an_archive_without_completions_removes_the_old_ones(self):
+        self.publish(archive_bytes(members=(("nika", ENGINE, 0o755),)))
+        self.cache_old_engine(completions=("nika.bash",))
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.cache / "completions").exists())
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_nika_without_the_execute_bit_is_installed_executable(self):
+        self.publish(archive_bytes(members=(("nika", ENGINE, 0o644), COMPLETIONS)))
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "nika 0.126.1 argv: check flow.nika --json\n")
+        self.assertEqual((self.cache / "nika").stat().st_mode & 0o777, 0o755)
+
+    def test_an_archive_whose_nika_is_a_link_is_refused(self):
+        self.publish(archive_bytes(members=(COMPLETIONS, ("nika", None, "completions/nika.bash"))))
+        self.cache_old_engine()
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"gh-nika: {ASSET} holds no regular file named nika — refusing to install",
+                      result.stderr)
+        self.assertEqual((self.cache / "nika").read_bytes(), OLD_ENGINE)
+        self.assertFalse((self.cache / "nika").is_symlink())
+        self.assertEqual(self.leftovers(), [])
+
+    def test_completions_that_are_not_plain_files_are_refused(self):
+        for case, completions in (
+            ("a link to a folder", (("completions", None, "."),)),
+            ("a link to a file", (("completions", None, "nika"),)),
+            ("a dangling link", (("completions", None, "missing-folder"),)),
+            ("a link inside", (("completions/nika.bash", None, "../nika"),)),
+            ("a named pipe inside", (("completions/nika.bash", FIFO, 0o644),)),
+            ("a file", (("completions", b"# not a folder\n", 0o644),)),
+        ):
+            with self.subTest(case=case):
+                if self.cache.exists():
+                    shutil.rmtree(self.cache)
+                self.publish(archive_bytes(members=(("nika", ENGINE, 0o755),) + completions))
+                self.cache_old_engine(completions=("nika.bash",))
+                result = self.run_script(refresh=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"gh-nika: {ASSET} holds completions that are not plain files",
+                              result.stderr)
+                self.assertEqual((self.cache / "nika").read_bytes(), OLD_ENGINE)
+                self.assertEqual((self.cache / "completions" / "nika.bash").read_text(),
+                                 "# completions of an older release\n")
+                self.assertEqual(self.leftovers(), [])
+
+    def test_a_staging_folder_older_than_an_hour_is_removed(self):
+        self.cache_old_engine()
+        stale = self.cache / ".unpack.stale1"
+        fresh = self.cache / ".unpack.fresh1"
+        for folder in (stale, fresh):
+            folder.mkdir()
+            (folder / "nika").write_bytes(b"partial")
+        two_hours_ago = time.time() - 2 * 3600
+        os.utime(stale, (two_hours_ago, two_hours_ago))
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+        self.assertEqual(self.leftovers(), ["cache/.unpack.fresh1"])
+
+    def test_a_staging_folder_that_cannot_be_removed_does_not_stop_an_install(self):
+        self.cache_old_engine()
+        stale = self.cache / ".unpack.locked1"
+        locked = stale / "locked"
+        locked.mkdir(parents=True)
+        (locked / "nika").write_bytes(b"partial")
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        two_hours_ago = time.time() - 2 * 3600
+        os.utime(stale, (two_hours_ago, two_hours_ago))
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "nika 0.126.1 argv: check flow.nika --json\n")
+        self.assertEqual((self.cache / "nika").read_bytes(), ENGINE)
+        self.assertTrue((locked / "nika").exists())
 
     def test_an_unexpected_release_tag_is_refused_before_any_download(self):
         for tag in ("v0.127.0-rc.1", "latest", "v0.126.1 x"):

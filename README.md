@@ -47,7 +47,7 @@ notes"*, and Nika writes it as a readable `.nika` workflow. Before
 anything runs, `nika check` shows what the workflow will do, which models
 and tools it uses, what it is allowed to touch and what it can cost,
 without calling a model. You run it when you decide, with the model you
-choose, local or cloud, and every run leaves a tamper-evident record you
+choose, local or cloud, and every run leaves a hash-chained record you
 can verify. One Rust binary, local-first, open source (AGPL-3.0).
 
 | 1 · Say it | 2 · Check it | 3 · Run it | 4 · Prove it |
@@ -122,10 +122,10 @@ the engine, then a first workflow written and audited through gh.**
 <p align="center">
   <a href="media/first-call.gif">
     <img src="media/first-call.gif"
-         alt="gh extension install supernovae-st/gh-nika clones the extension; gh nika --version fetches nika v0.123.0, checks the archive against SHA256SUMS and prints the version; gh nika compile hello hello.nika writes the file and gh nika check audits it to run ready" width="860">
+         alt="A recording made with engine v0.123.0, before the build provenance check: gh extension install supernovae-st/gh-nika (the extension's former address) clones the extension; gh nika --version fetches nika v0.123.0, checks the archive against SHA256SUMS and prints the version; gh nika compile hello hello.nika writes the file and gh nika check audits it to run ready" width="860">
   </a>
 </p>
-<p align="center"><sub>Notice the archive line ending in <code>OK</code> before the engine answers: that is the checksum check. The clip predates the build provenance check, which now follows it. Recorded with the real GitHub CLI against the live 0.123.0 release, with no <code>nika</code> on the PATH; gh's data directory and the project folder are a scratch sandbox, and HOME is the recorder's (<a href="scripts/media/first-call.tape">first-call.tape</a>).</sub></p>
+<p align="center"><sub>Notice the archive line ending in <code>OK</code> before the engine answers: that is the checksum check. The clip predates the build provenance check, which now follows it. Recorded with the real GitHub CLI against the live 0.123.0 release, under the extension's former address <code>supernovae-st/gh-nika</code>, with no <code>nika</code> on the PATH; gh's data directory and the project folder are a scratch sandbox, and HOME is the recorder's (<a href="scripts/media/first-call.tape">first-call.tape</a>).</sub></p>
 
 ## What you get
 
@@ -222,8 +222,10 @@ flowchart LR
    `${XDG_DATA_HOME:-~/.local/share}/gh-nika/nika`, or `$GH_NIKA_DIR/nika`
    when that variable is set. It never updates itself.
 3. **Otherwise, the latest release, once.** gh 2.68.0 or later is required
-   first: older releases of gh cannot verify the build provenance, so the
-   script stops with a message naming the gh it found. `gh release view`
+   first: older releases of gh cannot check the tag a build came from, so the
+   script stops with a message naming the gh it found. A gh that reports no
+   version number (`gh version DEV`, built from source) is refused the same
+   way. `gh release view`
    names the engine's latest tag, and `gh release download` fetches
    `nika-<macos|linux>-<x64|arm64>-<version>.tar.gz` with the release's
    `SHA256SUMS`. The archive must be listed in that file and match its
@@ -232,7 +234,7 @@ flowchart LR
    made by the engine's `release.yml` at that tag, on a GitHub-hosted
    runner. Only then is it unpacked beside the cache, and the binary is moved
    into place with its shell completions (`completions/nika.bash`, `_nika`,
-   `nika.fish`).
+   `nika.fish`), which replace the previous set whole.
 
 The cache and these variables only come into play when no `nika` is on your
 PATH:
@@ -281,8 +283,10 @@ one bash file under `set -euo pipefail`.
 
 - **It needs gh 2.68.0 or later to install the engine.** Older releases of
   gh cannot check the tag a build came from, so the script refuses before
-  any download and names the gh it found. A newer gh is recommended. A
-  `nika` on your PATH or an engine already cached runs without that check.
+  any download and names the gh it found; a gh that reports no version
+  number, such as `gh version DEV`, is refused too. A newer gh is
+  recommended. A `nika` on your PATH or an engine already cached runs without
+  that check.
 - **It talks to GitHub through your `gh`.** Its network calls are
   `gh release view`, `gh release download` and `gh attestation verify`
   against `nika-open/nika`: one lookup of the latest tag, one download of
@@ -303,10 +307,14 @@ one bash file under `set -euo pipefail`.
   download directory from `mktemp -d`, removed whether the install succeeds
   or stops. The verified archive is unpacked into a staging folder inside
   the cache, then the binary is renamed into place: an install or a refresh
-  that stops leaves the engine already cached as it was.
+  that stops leaves the engine already cached as it was. The archive's file
+  owners are not kept, its `nika` must be a regular file and its completions
+  plain files, or nothing is installed. A staging folder left by an install
+  that was killed is removed by a later install once it is an hour old; one
+  that cannot be removed is left in place and the install goes on.
 - **The cache is yours to protect.** Anyone who can write to it can replace
   the binary. `GH_NIKA_REFRESH=1` fetches and verifies again at any time, and
-  a `nika` on your PATH bypasses the cache entirely.
+  a `nika` on your PATH skips the cache entirely.
 - **The workflow's boundary is the engine's.** `permits:` (what a workflow
   may read, write, reach and run), the sandbox, the cost ceiling and the trace
   are the engine's, passed through untouched: this extension grants nothing
@@ -346,7 +354,8 @@ Every push to `main` and every pull request runs
 | Retired-suffix ratchet | `scripts/suffix_ratchet.py`, its self-test and unit tests: no retired workflow-file suffix outside the pinned exceptions |
 | `shfmt -d -i 2 -ci -bn gh-nika` | the formatting is canonical; any diff fails the job |
 | Smoke · pass-through | a fake `nika` first on the PATH receives `check flow.nika --json`, arguments intact |
-| Download lane, hermetic | `scripts/test_gh_nika.py`: a fake `gh` and real archives, offline. The exact `gh attestation verify` policy, refusals before any download (gh older than 2.68.0, an unexpected tag), a refused or broken refresh that keeps the cached engine, and no temporary file left behind |
+| Download lane, hermetic | `scripts/test_gh_nika.py`: a fake `gh` and real archives, offline. The exact `gh attestation verify` policy, refusals before any download (gh older than 2.68.0, an unexpected tag), a refused or broken refresh that keeps the cached engine, an archive whose `nika` is a link or whose completions hold anything but plain files, completions replaced whole, a stale staging folder removed (and one that cannot be removed left without stopping the install), and no temporary file left behind |
+| Download lane, hermetic, on macOS | the same tests on a macOS runner, with its own `tar`, `find`, `mktemp` and `shasum` |
 | Smoke · download | with no `nika` on the PATH and a scratch `GH_NIKA_DIR`, `./gh-nika --version` fetches the real latest release, verifies it and leaves an executable in the cache |
 | Smoke · refused attestation | the real release, with `gh attestation verify` made to refuse: exit 1 and nothing installed |
 | Smoke · old gh | the real gh made to report 2.45.0: refused with the upgrade message, and `gh --version` is its only call |
@@ -366,6 +375,7 @@ shellcheck gh-nika
 shfmt -d -i 2 -ci -bn gh-nika
 python3 scripts/suffix_ratchet.py && python3 scripts/suffix_ratchet.py --selftest
 python3 -m unittest scripts/test_suffix_ratchet.py
+python3 -m unittest scripts/test_gh_nika.py
 fakebin="$(mktemp -d)"
 printf '#!/usr/bin/env bash\necho "FAKE argv: $*"\n' > "$fakebin/nika" && chmod +x "$fakebin/nika"
 PATH="$fakebin:$PATH" ./gh-nika check flow.nika --json
