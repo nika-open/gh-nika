@@ -111,12 +111,16 @@ if [ "${GH_NIKA_REFRESH:-0}" = "1" ] || [ ! -x "$BIN" ]; then
   chmod 755 "$staged/nika"
   mv -f "$staged/nika" "$BIN"
   # The previous completions move aside first, so the new release's set (or
-  # none) replaces them whole.
+  # none) replaces them whole. If the new set cannot be moved in, the
+  # previous one goes back and the engine still runs.
   if [ -e "$DIR/completions" ]; then
     mv "$DIR/completions" "$staged/completions.previous"
   fi
-  if [ -d "$staged/completions" ]; then
-    mv "$staged/completions" "$DIR/completions"
+  if [ -d "$staged/completions" ] && ! mv "$staged/completions" "$DIR/completions"; then
+    if [ -e "$staged/completions.previous" ]; then
+      mv "$staged/completions.previous" "$DIR/completions" || true
+    fi
+    echo "gh-nika: the completions of ${tag} could not be put in place; the previous ones are kept" >&2
   fi
   # `exec` skips the EXIT trap: clean up before handing over.
   rm -rf "$staged" "$tmp"

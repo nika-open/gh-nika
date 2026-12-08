@@ -158,6 +158,19 @@ class DownloadLane(unittest.TestCase):
         (self.release / ASSET).write_bytes(data)
         self.sums.write_text(f"{hashlib.sha256(data).hexdigest()}  {ASSET}\n")
 
+    def fail_the_completions_move(self):
+        """Replace `mv` with one that refuses to move a staged completions
+        folder into the cache, and moves everything else."""
+        real = shutil.which("mv")
+        (self.bin / "mv").unlink()
+        path = self.bin / "mv"
+        path.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in */.unpack.*/completions) echo "mv: refused (test)" >&2; exit 1 ;; esac\n'
+            f'exec "{real}" "$@"\n'
+        )
+        path.chmod(0o755)
+
     def leftovers(self):
         known = {"bin", "release", "cache", "gh.log"}
         stray = sorted(p.name for p in self.tmp.iterdir() if p.name not in known)
@@ -165,6 +178,19 @@ class DownloadLane(unittest.TestCase):
             stray += sorted(f"cache/{p.name}" for p in self.cache.iterdir()
                             if p.name not in {"nika", "completions"})
         return stray
+
+    def test_a_failed_completions_move_restores_the_previous_ones(self):
+        self.cache_old_engine(completions=("nika.bash",))
+        self.fail_the_completions_move()
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "nika 0.126.1 argv: check flow.nika --json\n")
+        self.assertEqual((self.cache / "nika").read_bytes(), ENGINE)
+        self.assertEqual((self.cache / "completions" / "nika.bash").read_text(),
+                         "# completions of an older release\n")
+        self.assertIn(f"gh-nika: the completions of {TAG} could not be put in place;"
+                      " the previous ones are kept", result.stderr)
+        self.assertEqual(self.leftovers(), [])
 
     def test_verified_archive_installs_and_receives_argv(self):
         result = self.run_script()
