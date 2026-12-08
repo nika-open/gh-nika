@@ -22,7 +22,7 @@ SCRIPT = ROOT / "gh-nika"
 BASH = shutil.which("bash")
 REAL_TOOLS = (
     "cat", "chmod", "cp", "find", "grep", "gzip", "mkdir", "mktemp", "mv", "rm", "sed",
-    "sha256sum", "shasum", "tar",
+    "sha256sum", "shasum", "tar", "touch",
 )
 TAG = "v0.126.1"
 ASSET = "nika-linux-x64-0.126.1.tar.gz"
@@ -66,11 +66,12 @@ esac
 OLD_ENGINE = b"#!/bin/sh\necho \"old cached nika\"\n"
 ENGINE = b"#!/bin/sh\necho \"nika 0.126.1 argv: $*\"\nexit 0\n"
 COMPLETIONS = ("completions/nika.bash", b"# completions of 0.126.1\n", 0o644)
+FIFO = "fifo"
 
 
 def archive_bytes(padding=b"", members=None):
-    """A release archive. A member is (name, body, mode), or (name, None, target)
-    for a symbolic link."""
+    """A release archive. A member is (name, body, mode), (name, None, target)
+    for a symbolic link, or (name, FIFO, mode) for a named pipe."""
     if members is None:
         members = (("nika", ENGINE + padding, 0o755), COMPLETIONS)
     buffer = io.BytesIO()
@@ -80,6 +81,11 @@ def archive_bytes(padding=b"", members=None):
             if body is None:
                 info.type = tarfile.SYMTYPE
                 info.linkname = mode_or_target
+                tar.addfile(info)
+                continue
+            if body == FIFO:
+                info.type = tarfile.FIFOTYPE
+                info.mode = mode_or_target
                 tar.addfile(info)
                 continue
             info.mode = mode_or_target
@@ -275,7 +281,7 @@ class DownloadLane(unittest.TestCase):
         self.assertEqual((self.cache / "nika").stat().st_mode & 0o777, 0o755)
 
     def test_an_archive_whose_nika_is_a_link_is_refused(self):
-        self.publish(archive_bytes(members=(("nika", None, "/bin/sh"), COMPLETIONS)))
+        self.publish(archive_bytes(members=(COMPLETIONS, ("nika", None, "completions/nika.bash"))))
         self.cache_old_engine()
         result = self.run_script(refresh=True)
         self.assertEqual(result.returncode, 1)
@@ -285,14 +291,16 @@ class DownloadLane(unittest.TestCase):
         self.assertFalse((self.cache / "nika").is_symlink())
         self.assertEqual(self.leftovers(), [])
 
-    def test_an_archive_with_linked_completions_is_refused(self):
-        for completions in (
-            (("completions", None, "/etc"),),
-            (("completions", None, "/etc/passwd"),),
-            (("completions/nika.bash", None, "/etc/passwd"),),
-            (("completions", b"# not a folder\n", 0o644),),
+    def test_completions_that_are_not_plain_files_are_refused(self):
+        for case, completions in (
+            ("a link to a folder", (("completions", None, "."),)),
+            ("a link to a file", (("completions", None, "nika"),)),
+            ("a dangling link", (("completions", None, "missing-folder"),)),
+            ("a link inside", (("completions/nika.bash", None, "../nika"),)),
+            ("a named pipe inside", (("completions/nika.bash", FIFO, 0o644),)),
+            ("a file", (("completions", b"# not a folder\n", 0o644),)),
         ):
-            with self.subTest(completions=completions[0][0]):
+            with self.subTest(case=case):
                 if self.cache.exists():
                     shutil.rmtree(self.cache)
                 self.publish(archive_bytes(members=(("nika", ENGINE, 0o755),) + completions))
@@ -320,6 +328,22 @@ class DownloadLane(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertTrue(fresh.exists())
         self.assertEqual(self.leftovers(), ["cache/.unpack.fresh1"])
+
+    def test_a_staging_folder_that_cannot_be_removed_does_not_stop_an_install(self):
+        self.cache_old_engine()
+        stale = self.cache / ".unpack.locked1"
+        locked = stale / "locked"
+        locked.mkdir(parents=True)
+        (locked / "nika").write_bytes(b"partial")
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        two_hours_ago = time.time() - 2 * 3600
+        os.utime(stale, (two_hours_ago, two_hours_ago))
+        result = self.run_script(refresh=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "nika 0.126.1 argv: check flow.nika --json\n")
+        self.assertEqual((self.cache / "nika").read_bytes(), ENGINE)
+        self.assertTrue((locked / "nika").exists())
 
     def test_an_unexpected_release_tag_is_refused_before_any_download(self):
         for tag in ("v0.127.0-rc.1", "latest", "v0.126.1 x"):

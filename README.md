@@ -310,7 +310,8 @@ one bash file under `set -euo pipefail`.
   that stops leaves the engine already cached as it was. The archive's file
   owners are not kept, its `nika` must be a regular file and its completions
   plain files, or nothing is installed. A staging folder left by an install
-  that was killed is removed by a later install once it is an hour old.
+  that was killed is removed by a later install once it is an hour old; one
+  that cannot be removed is left in place and the install goes on.
 - **The cache is yours to protect.** Anyone who can write to it can replace
   the binary. `GH_NIKA_REFRESH=1` fetches and verifies again at any time, and
   a `nika` on your PATH skips the cache entirely.
@@ -353,7 +354,7 @@ Every push to `main` and every pull request runs
 | Retired-suffix ratchet | `scripts/suffix_ratchet.py`, its self-test and unit tests: no retired workflow-file suffix outside the pinned exceptions |
 | `shfmt -d -i 2 -ci -bn gh-nika` | the formatting is canonical; any diff fails the job |
 | Smoke · pass-through | a fake `nika` first on the PATH receives `check flow.nika --json`, arguments intact |
-| Download lane, hermetic | `scripts/test_gh_nika.py`: a fake `gh` and real archives, offline. The exact `gh attestation verify` policy, refusals before any download (gh older than 2.68.0, an unexpected tag), a refused or broken refresh that keeps the cached engine, an archive whose `nika` or completions are links, completions replaced whole, a stale staging folder removed, and no temporary file left behind |
+| Download lane, hermetic | `scripts/test_gh_nika.py`: a fake `gh` and real archives, offline. The exact `gh attestation verify` policy, refusals before any download (gh older than 2.68.0, an unexpected tag), a refused or broken refresh that keeps the cached engine, an archive whose `nika` is a link or whose completions hold anything but plain files, completions replaced whole, a stale staging folder removed (and one that cannot be removed left without stopping the install), and no temporary file left behind |
 | Download lane, hermetic, on macOS | the same tests on a macOS runner, with its own `tar`, `find`, `mktemp` and `shasum` |
 | Smoke · download | with no `nika` on the PATH and a scratch `GH_NIKA_DIR`, `./gh-nika --version` fetches the real latest release, verifies it and leaves an executable in the cache |
 | Smoke · refused attestation | the real release, with `gh attestation verify` made to refuse: exit 1 and nothing installed |
