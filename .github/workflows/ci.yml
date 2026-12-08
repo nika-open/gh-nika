@@ -96,6 +96,8 @@ jobs:
           test "$(cat /tmp/oldgh.calls)" = "--version"
           test ! -e /tmp/gh-nika-old-gh
 
+      # Reuses the cache filled by the download smoke and the refusing gh
+      # wrapper written by the refused-attestation smoke, both above.
       - name: smoke · a refused refresh keeps the cached engine (real release)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,4 +110,16 @@ jobs:
             exit 1
           fi
           test "$(sha256sum /tmp/gh-nika-cache/nika)" = "$before"
+          test -z "$(find /tmp/gh-nika-cache -mindepth 1 -maxdepth 1 -name '.unpack.*')"
           /tmp/gh-nika-cache/nika --version
+
+  hermetic-macos:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: download lane, hermetic, with the macOS tools (fake gh, real archives)
+        run: python3 -m unittest scripts/test_gh_nika.py -v
