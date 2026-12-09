@@ -48,7 +48,7 @@ anything runs, `nika check` shows what the workflow will do, which models
 and tools it uses, what it is allowed to touch and what it can cost,
 without calling a model. You run it when you decide, with the model you
 choose, local or cloud, and every run leaves a hash-chained record you
-can verify. One Rust binary, local-first, open source (AGPL-3.0).
+can verify. One Rust binary, local-first, open source (Apache-2.0).
 
 | 1 · Say it | 2 · Check it | 3 · Run it | 4 · Prove it |
 |:---:|:---:|:---:|:---:|
@@ -428,11 +428,12 @@ handed the arguments over unchanged.
 
 ## License
 
-[Apache-2.0](LICENSE) for this extension. The engine it downloads is
-[AGPL-3.0-or-later](https://github.com/nika-open/nika/blob/main/LICENSE),
-and the language spec is [Apache-2.0](https://github.com/nika-open/nika-spec).
-Installing this extension does not impose the engine's copyleft license on
-your workflows.
+[Apache-2.0](LICENSE) for this extension. The engine it downloads has
+[its own license](https://github.com/nika-open/nika/blob/main/LICENSE): Nika is
+under Apache-2.0 from 0.127.0; earlier versions stay under AGPL-3.0-or-later.
+The language spec is [Apache-2.0](https://github.com/nika-open/nika-spec).
+Installing this extension does not impose the engine's license on your
+workflows.
 
 Contributions are welcome: open an issue or a pull request. CI runs the gates
 above on every pull request, under the
